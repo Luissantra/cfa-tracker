@@ -16,7 +16,7 @@
   section { background:var(--card); border-radius:12px; padding:16px; }
   h2 { font-size:.85rem; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 12px; }
   label { display:block; margin-bottom:8px; }
-  input { font:inherit; padding:6px 8px; border:1px solid var(--bar); border-radius:6px; background:var(--bg); color:var(--fg); }
+  input, select { font:inherit; padding:6px 8px; border:1px solid var(--bar); border-radius:6px; background:var(--bg); color:var(--fg); max-width:100%; }
   button { font:inherit; border:0; border-radius:8px; padding:10px 20px; cursor:pointer; background:var(--accent); color:#fff; }
   button.stop { background:var(--stop); }
   button.link { background:none; color:var(--muted); padding:0 4px; }
@@ -26,8 +26,14 @@
   .stat span { color:var(--muted); font-size:.85rem; }
   progress { width:100%; height:10px; margin-top:12px; accent-color:var(--accent); }
   ul { list-style:none; padding:0; margin:0; }
-  li { display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--bar); font-variant-numeric:tabular-nums; }
+  li { display:flex; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid var(--bar); font-variant-numeric:tabular-nums; }
   .muted { color:var(--muted); }
+  .small { font-size:.85rem; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  #topics li { display:block; }
+  #topics .row { justify-content:space-between; }
+  #topics progress { margin-top:4px; height:8px; }
+  details summary { cursor:pointer; color:var(--muted); margin-top:8px; }
 </style>
 </head>
 <body>
@@ -43,7 +49,20 @@
   <section>
     <h2>Sesión</h2>
     <p id="clock">00:00:00</p>
-    <button id="toggle">Empezar</button>
+    <div class="row">
+      <select id="topic" aria-label="Tema de la sesión"></select>
+      <button id="toggle">Empezar</button>
+    </div>
+    <details>
+      <summary>Añadir sesión a mano</summary>
+      <form id="manual" class="row" style="margin-top:8px">
+        <label style="margin:0">Terminó <input type="datetime-local" id="mEnd" required></label>
+        <input type="number" id="mHours" min="0" max="24" value="1" style="width:4.5em" aria-label="Horas"> h
+        <input type="number" id="mMins" min="0" max="59" value="0" style="width:4.5em" aria-label="Minutos"> min
+        <select id="mTopic" aria-label="Tema"></select>
+        <button>Añadir</button>
+      </form>
+    </details>
   </section>
 
   <section>
@@ -60,28 +79,56 @@
   </section>
 
   <section>
+    <h2>Por temas (pesos 2027)</h2>
+    <ul id="topics"></ul>
+    <p class="muted small">Objetivo por tema = horas objetivo × punto medio del peso oficial en el examen.</p>
+  </section>
+
+  <section>
     <h2>Sesiones</h2>
     <ul id="list"></ul>
   </section>
 </main>
 <script>
+// CFA Institute, Level I topic weights for 2027 exams (min %, max %).
+const TOPICS = [
+  ['Ethical and Professional Standards', 10, 15],
+  ['Quantitative Methods', 11, 14],
+  ['Economics', 6, 9],
+  ['Financial Statement Analysis', 11, 14],
+  ['Corporate Finance', 6, 9],
+  ['Equities', 11, 14],
+  ['Fixed Income', 11, 14],
+  ['Derivatives and Risk Management', 6, 9],
+  ['Alternative Investments', 6, 9],
+  ['Portfolio Construction', 8, 12],
+];
+const NONE = 'Sin tema';
+const MID_SUM = TOPICS.reduce((a, [, lo, hi]) => a + (lo + hi) / 2, 0);
+
 const KEY = 'cfa-tracker';
 const HOUR = 3600000, DAY = 86400000;
 let s;
 try { s = JSON.parse(localStorage.getItem(KEY)); } catch {}
-s = s || { exam: '', target: 300, running: null, sessions: [] }; // sessions: [{start, end}] in ms
+s = s || { exam: '', target: 300, running: null, sessions: [] }; // sessions: [{start, end, topic}] in ms
+s.topic = s.topic || TOPICS[0][0];
 const save = () => localStorage.setItem(KEY, JSON.stringify(s));
 const $ = id => document.getElementById(id);
 
 const midnight = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const fmtH = ms => (ms / HOUR).toFixed(1);
 const fmtClock = ms => new Date(ms).toISOString().slice(11, 19);
+const localInput = t => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+const dur = x => x.end - x.start;
+
+for (const sel of [$('topic'), $('mTopic')])
+  sel.append(...TOPICS.map(([name]) => new Option(name)), new Option(NONE));
 
 function render() {
   const now = Date.now(), today = midnight(now);
   const live = s.running ? now - s.running : 0;
-  const total = s.sessions.reduce((a, x) => a + x.end - x.start, 0) + live;
-  const todayMs = s.sessions.filter(x => x.start >= today).reduce((a, x) => a + x.end - x.start, 0)
+  const total = s.sessions.reduce((a, x) => a + dur(x), 0) + live;
+  const todayMs = s.sessions.filter(x => x.start >= today).reduce((a, x) => a + dur(x), 0)
                 + (s.running ? now - Math.max(s.running, today) : 0);
   const targetMs = s.target * HOUR;
 
@@ -108,14 +155,36 @@ function render() {
   } else {
     $('todayTxt').textContent = 'Elige la fecha de examen para calcular el reparto diario.';
   }
+
+  renderTopics(live);
+}
+
+function renderTopics(live) {
+  const byTopic = {};
+  for (const x of s.sessions) byTopic[x.topic || NONE] = (byTopic[x.topic || NONE] || 0) + dur(x);
+  if (live) byTopic[s.topic] = (byTopic[s.topic] || 0) + live;
+
+  const rows = TOPICS.map(([name, lo, hi]) => {
+    const goal = s.target * HOUR * ((lo + hi) / 2) / MID_SUM;
+    const done = byTopic[name] || 0;
+    return `<li><div class="row"><span>${name} <span class="muted small">${lo}-${hi}%</span></span>`
+         + `<span>${fmtH(done)} / ${fmtH(goal)} h</span></div>`
+         + `<progress max="1" value="${Math.min(1, done / goal)}"></progress></li>`;
+  });
+  if (byTopic[NONE]) rows.push(`<li><div class="row"><span class="muted">${NONE}</span><span>${fmtH(byTopic[NONE])} h</span></div></li>`);
+  $('topics').innerHTML = rows.join('');
 }
 
 function renderList() {
   const fmt = t => new Date(t).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' });
   $('list').innerHTML = '';
-  s.sessions.slice().reverse().forEach(x => {
+  s.sessions.slice().sort((a, b) => b.start - a.start).forEach(x => {
     const li = document.createElement('li');
-    li.innerHTML = `<span>${fmt(x.start)}</span><span>${fmtClock(x.end - x.start)} <button class="link" title="Borrar">✕</button></span>`;
+    li.innerHTML = '<span><span></span><br><span class="muted small"></span></span>'
+                 + `<span>${fmtClock(dur(x))} <button class="link" title="Borrar" aria-label="Borrar sesión">✕</button></span>`;
+    const [when, topic] = li.querySelectorAll('span > span');
+    when.textContent = fmt(x.start);
+    topic.textContent = x.topic || NONE;
     li.querySelector('button').onclick = () => {
       if (!confirm('¿Borrar esta sesión?')) return;
       s.sessions.splice(s.sessions.indexOf(x), 1); save(); renderList(); render();
@@ -126,7 +195,7 @@ function renderList() {
 }
 
 $('toggle').onclick = () => {
-  if (s.running) { s.sessions.push({ start: s.running, end: Date.now() }); s.running = null; renderList(); }
+  if (s.running) { s.sessions.push({ start: s.running, end: Date.now(), topic: s.topic }); s.running = null; renderList(); }
   else s.running = Date.now();
   save(); syncButton(); render();
 };
@@ -135,11 +204,25 @@ const syncButton = () => {
   $('toggle').className = s.running ? 'stop' : '';
 };
 
+$('manual').onsubmit = e => {
+  e.preventDefault();
+  const end = new Date($('mEnd').value).getTime();
+  const ms = ((+$('mHours').value || 0) * 60 + (+$('mMins').value || 0)) * 60000;
+  if (!end || ms <= 0) return alert('Indica cuándo terminó y una duración mayor que 0.');
+  if (end > Date.now()) return alert('La sesión no puede terminar en el futuro.');
+  s.sessions.push({ start: end - ms, end, topic: $('mTopic').value });
+  save(); renderList(); render();
+};
+
 $('exam').value = s.exam;
 $('exam').min = new Date().toLocaleDateString('sv'); // YYYY-MM-DD local
 $('target').value = s.target;
+$('topic').value = s.topic;
+$('mTopic').value = s.topic;
+$('mEnd').value = localInput(Date.now());
 $('exam').onchange = e => { s.exam = e.target.value; save(); render(); };
 $('target').onchange = e => { const v = +e.target.value; if (v > 0) { s.target = v; save(); render(); } else e.target.value = s.target; };
+$('topic').onchange = e => { s.topic = e.target.value; save(); render(); };
 
 syncButton(); renderList(); render();
 setInterval(render, 1000);
