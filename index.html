@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CFA L1 Tracker</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --fg:#1b1f24; --muted:#6b7280; --accent:#2563eb; --stop:#dc2626; --bar:#e5e7eb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0f1115; --card:#181b21; --fg:#e6e8eb; --muted:#9aa1ab; --accent:#60a5fa; --stop:#f87171; --bar:#2a2f37; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width:560px; margin:0 auto; padding:24px 16px; display:grid; gap:16px; }
+  h1 { font-size:1.4rem; margin:0; }
+  section { background:var(--card); border-radius:12px; padding:16px; }
+  h2 { font-size:.85rem; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 12px; }
+  label { display:block; margin-bottom:8px; }
+  input { font:inherit; padding:6px 8px; border:1px solid var(--bar); border-radius:6px; background:var(--bg); color:var(--fg); }
+  button { font:inherit; border:0; border-radius:8px; padding:10px 20px; cursor:pointer; background:var(--accent); color:#fff; }
+  button.stop { background:var(--stop); }
+  button.link { background:none; color:var(--muted); padding:0 4px; }
+  #clock { font-size:3rem; font-variant-numeric:tabular-nums; margin:0 0 12px; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .stat b { display:block; font-size:1.5rem; font-variant-numeric:tabular-nums; }
+  .stat span { color:var(--muted); font-size:.85rem; }
+  progress { width:100%; height:10px; margin-top:12px; accent-color:var(--accent); }
+  ul { list-style:none; padding:0; margin:0; }
+  li { display:flex; justify-content:space-between; padding:6px 0; border-bottom:1px solid var(--bar); font-variant-numeric:tabular-nums; }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>CFA Nivel 1 - Tracker</h1>
+
+  <section>
+    <h2>Plan</h2>
+    <label>Fecha de examen <input type="date" id="exam"></label>
+    <label>Horas objetivo <input type="number" id="target" min="1" step="1" style="width:6em"></label>
+  </section>
+
+  <section>
+    <h2>Sesión</h2>
+    <p id="clock">00:00:00</p>
+    <button id="toggle">Empezar</button>
+  </section>
+
+  <section>
+    <h2>Progreso</h2>
+    <div class="stats">
+      <div class="stat"><b id="done">0</b><span>horas estudiadas</span></div>
+      <div class="stat"><b id="left">0</b><span>horas restantes</span></div>
+      <div class="stat"><b id="days">-</b><span>días hasta el examen</span></div>
+      <div class="stat"><b id="perDay">-</b><span>horas/día necesarias</span></div>
+    </div>
+    <progress id="totalBar" max="1" value="0"></progress>
+    <p class="muted" id="todayTxt"></p>
+    <progress id="todayBar" max="1" value="0"></progress>
+  </section>
+
+  <section>
+    <h2>Sesiones</h2>
+    <ul id="list"></ul>
+  </section>
+</main>
+<script>
+const KEY = 'cfa-tracker';
+const HOUR = 3600000, DAY = 86400000;
+let s;
+try { s = JSON.parse(localStorage.getItem(KEY)); } catch {}
+s = s || { exam: '', target: 300, running: null, sessions: [] }; // sessions: [{start, end}] in ms
+const save = () => localStorage.setItem(KEY, JSON.stringify(s));
+const $ = id => document.getElementById(id);
+
+const midnight = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const fmtH = ms => (ms / HOUR).toFixed(1);
+const fmtClock = ms => new Date(ms).toISOString().slice(11, 19);
+
+function render() {
+  const now = Date.now(), today = midnight(now);
+  const live = s.running ? now - s.running : 0;
+  const total = s.sessions.reduce((a, x) => a + x.end - x.start, 0) + live;
+  const todayMs = s.sessions.filter(x => x.start >= today).reduce((a, x) => a + x.end - x.start, 0)
+                + (s.running ? now - Math.max(s.running, today) : 0);
+  const targetMs = s.target * HOUR;
+
+  $('clock').textContent = fmtClock(live);
+  $('done').textContent = fmtH(total);
+  $('left').textContent = fmtH(Math.max(0, targetMs - total));
+  $('totalBar').value = Math.min(1, total / targetMs);
+
+  // Daily quota: hours still needed at the start of today, spread over today..day before exam.
+  // Fixed for the whole day so it doesn't shrink while you study.
+  if (s.exam) {
+    const [y, m, d] = s.exam.split('-').map(Number);
+    const days = Math.round((new Date(y, m - 1, d) - today) / DAY);
+    $('days').textContent = Math.max(0, days);
+    if (days > 0) {
+      const quota = Math.max(0, targetMs - (total - todayMs)) / days;
+      $('perDay').textContent = fmtH(quota);
+      $('todayTxt').textContent = `Hoy: ${fmtH(todayMs)} / ${fmtH(quota)} h`;
+      $('todayBar').value = quota ? Math.min(1, todayMs / quota) : 1;
+    } else {
+      $('perDay').textContent = '-';
+      $('todayTxt').textContent = 'La fecha de examen ya ha llegado.';
+    }
+  } else {
+    $('todayTxt').textContent = 'Elige la fecha de examen para calcular el reparto diario.';
+  }
+}
+
+function renderList() {
+  const fmt = t => new Date(t).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' });
+  $('list').innerHTML = '';
+  s.sessions.slice().reverse().forEach(x => {
+    const li = document.createElement('li');
+    li.innerHTML = `<span>${fmt(x.start)}</span><span>${fmtClock(x.end - x.start)} <button class="link" title="Borrar">✕</button></span>`;
+    li.querySelector('button').onclick = () => {
+      if (!confirm('¿Borrar esta sesión?')) return;
+      s.sessions.splice(s.sessions.indexOf(x), 1); save(); renderList(); render();
+    };
+    $('list').append(li);
+  });
+  if (!s.sessions.length) $('list').innerHTML = '<li class="muted">Aún no hay sesiones.</li>';
+}
+
+$('toggle').onclick = () => {
+  if (s.running) { s.sessions.push({ start: s.running, end: Date.now() }); s.running = null; renderList(); }
+  else s.running = Date.now();
+  save(); syncButton(); render();
+};
+const syncButton = () => {
+  $('toggle').textContent = s.running ? 'Parar' : 'Empezar';
+  $('toggle').className = s.running ? 'stop' : '';
+};
+
+$('exam').value = s.exam;
+$('exam').min = new Date().toLocaleDateString('sv'); // YYYY-MM-DD local
+$('target').value = s.target;
+$('exam').onchange = e => { s.exam = e.target.value; save(); render(); };
+$('target').onchange = e => { const v = +e.target.value; if (v > 0) { s.target = v; save(); render(); } else e.target.value = s.target; };
+
+syncButton(); renderList(); render();
+setInterval(render, 1000);
+</script>
+</body>
+</html>
